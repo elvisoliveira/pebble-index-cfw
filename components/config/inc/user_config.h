@@ -28,9 +28,7 @@ static const struct advertise_configuration user_adv_conf = {
     .channel_map = ADV_ALL_CHNLS_EN,                   // advertise on 37+38+39
     .mode = GAP_GEN_DISCOVERABLE,
     .adv_filt_policy = ADV_ALLOW_SCAN_ANY_CON_ANY,     // allow scan + connect from anyone
-
-    .peer_addr = {0x1, 0x2, 0x3, 0x4, 0x5, 0x6},       // unused (undirected advertising)
-    .peer_addr_type = 0,
+    /* peer_addr: zero, unused by undirected advertising */
 };
 
 /* Static advertising/scan-response payload: none — user_app.c rebuilds the adv data

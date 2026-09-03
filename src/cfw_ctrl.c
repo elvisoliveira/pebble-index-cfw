@@ -1,7 +1,6 @@
 #include <cfw_ctrl.h>
 #include <user_app.h>   /* enter_failsafe() — shared with the 5-click gesture */
 #include <clip_tx.h>
-#include <mic.h>
 
 /* Opcodes are documented in cfw_ctrl.h. The old raw-flash escape hatch (write to an
  * address) is gone; the flasher app covers recovery over BLE. */
@@ -16,15 +15,6 @@ void cfw_ctrl_write(uint8_t conidx, const uint8_t *data, uint16_t len)
         break;
     case 0x01:
         clip_tx_start(conidx);
-        break;
-    case 0x03:
-        /* Same buffer clip_tx streams from: filling it mid-transfer would rewrite the
-         * bytes in flight AND reset the sample count the transfer's own total was
-         * computed from. The recording path refuses for the same reason; there it is
-         * mic_capture's blocking that makes the check unreachable, here nothing does. */
-        if (!clip_tx_busy()) {
-            mic_fill_ramp();
-        }
         break;
     default:
         break;

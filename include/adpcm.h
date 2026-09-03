@@ -14,13 +14,11 @@
  */
 #include <stdint.h>
 
+/* Zero-init before every clip: a decoder starting from the same zeroed state tracks it. */
 typedef struct {
     int16_t predictor;   /* the decoder's running estimate, mirrored here */
     uint8_t index;       /* position in the step table, 0..88 */
 } adpcm_state_t;
-
-/* Reset before every clip. A decoder starting from the same zeroed state tracks it. */
-void adpcm_reset(adpcm_state_t *st);
 
 /* Encode one signed sample into a nibble, advancing the state. */
 uint8_t adpcm_encode(adpcm_state_t *st, int16_t sample);

@@ -18,12 +18,6 @@ static const int8_t index_table[16] = {
     -1, -1, -1, -1, 2, 4, 6, 8,
 };
 
-void adpcm_reset(adpcm_state_t *st)
-{
-    st->predictor = 0;
-    st->index = 0;
-}
-
 uint8_t adpcm_encode(adpcm_state_t *st, int16_t sample)
 {
     int32_t step = step_table[st->index];

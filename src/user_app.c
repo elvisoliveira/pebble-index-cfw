@@ -104,18 +104,13 @@ _Static_assert(ADV_MFR_LEN + ADV_NAME_LEN <= ADV_DATA_LEN - 3,
  * polls the same ADC from task context), but the bytes stay, zeroed, so the clip count
  * keeps its offset for a phone that already parses it. Free for the next field. */
 
-/* Samples in the clip the ring is HOLDING — not in the last one recorded. It reads back
- * from mic rather than being remembered here, so that a delivered clip stops being
- * advertised: the phone treats non-zero as "audio you have not taken yet". */
-static uint16_t clip_samples;
-
-static void refresh_clip_count(void)
-{
-    (void)mic_clip(&clip_samples);
-}
-
 static uint8_t build_adv(uint8_t *adv, uint8_t counter)
 {
+    /* Samples in the clip the ring is HOLDING, read live so a delivered clip stops being
+     * advertised: the phone treats non-zero as "audio you have not taken yet". */
+    uint16_t clip_samples;
+    (void)mic_clip(&clip_samples);
+
     adv[0] = ADV_MFR_LEN - 1;   /* length of this AD structure */
     adv[1] = 0xFF;              /* manufacturer specific data */
     adv[2] = 0xFF;              /* company id 0xFFFF (dev/unassigned), LSB */
@@ -193,11 +188,9 @@ static uint8_t click_count;
 
 /* Set while a hold is being served. Declared here because the burst-end handler reads
  * it, and that sits above the gesture code that owns it. volatile because the capture
- * loop polls it (via still_recording) while the release ISR clears it — and this build
- * links with -flto (CMakeLists), so the cross-module call is NO barrier: the call can
- * inline and the read can hoist out of the loop, leaving `n < CLIP_SAMPLES` as the only
- * exit left — every hold would record the full buffer and releasing early would no
- * longer end it. The volatile is the only thing forcing the reload. */
+ * loop polls it while the release ISR clears it, and under -flto nothing else forces
+ * the reload: without it the read hoists out of the loop and every hold records the
+ * full buffer. */
 static volatile bool recording;
 
 /*
@@ -338,11 +331,19 @@ _Static_assert(BURST_TU > CLICK_WINDOW, "BURST_TU must exceed CLICK_WINDOW");
 static timer_hnd click_timer = EASY_TIMER_INVALID_TIMER;
 static uint8_t fast_clicks;
 
-/* See user_app.h. Task context (clip_tx's done branch); stages only, starts nothing —
+/* Cancel a timer if one is pending, and forget its handle. */
+static void timer_kill(timer_hnd *h)
+{
+    if (*h != EASY_TIMER_INVALID_TIMER) {
+        app_easy_timer_cancel(*h);
+        *h = EASY_TIMER_INVALID_TIMER;
+    }
+}
+
+/* See user_app.h. Task context (clip_tx's end branch); stages only, starts nothing —
  * the burst that carries it is whichever one starts next. */
 void user_beacon_restage(void)
 {
-    refresh_clip_count();
     stage_adv(click_count);
 }
 
@@ -565,12 +566,6 @@ _Static_assert(HOLD_TICKS * 10 * 2 <= POR_HOLD_MS_NOMINAL,
 
 static timer_hnd hold_timer = EASY_TIMER_INVALID_TIMER;
 
-/* The capture loop's stop signal: the release interrupt clears `recording`. */
-static bool still_recording(void)
-{
-    return recording;
-}
-
 static void hold_detected(void)
 {
     hold_timer = EASY_TIMER_INVALID_TIMER;
@@ -646,7 +641,7 @@ static void capture(void)
     /* Blocks here for the whole recording. The release interrupt still runs — it is an
      * interrupt — and clearing `recording` is what ends the loop below. Advertising the
      * result therefore belongs here, after the count exists, not in the release path. */
-    (void)mic_capture(still_recording);
+    (void)mic_capture(&recording);
 
     /* The capture is over — by release or by a full buffer — so the reasons to stay
      * awake are too. Doing this here rather than in the release path is the whole point
@@ -664,11 +659,10 @@ static void capture(void)
      * is plainly alive. */
     led_off();
 
-    /* The advertisement is how the phone learns a clip exists: refresh_clip_count has
-     * just read the new sample count, and non-zero is the whole signal. `advertising` is
-     * false here — a hold from idle had no burst, a hold on a burst waited for its end —
-     * so this takes the start path and the count gets a full BURST_TU on air. */
-    refresh_clip_count();
+    /* The advertisement is how the phone learns a clip exists: build_adv reads the new
+     * sample count, and non-zero is the whole signal. `advertising` is false here — a
+     * hold from idle had no burst, a hold on a burst waited for its end — so this takes
+     * the start path and the count gets a full BURST_TU on air. */
     advertise_click(click_count);
 }
 
@@ -714,7 +708,7 @@ static void handle_click(void)
         fast_clicks = 0;
         enter_failsafe();               /* 5 fast taps => recovery (resets; no-op is benign) */
     } else {
-        if (click_timer != EASY_TIMER_INVALID_TIMER) app_easy_timer_cancel(click_timer);
+        timer_kill(&click_timer);
         click_timer = app_easy_timer(CLICK_WINDOW, click_reset);  // run expires on a gap
         if (click_timer == EASY_TIMER_INVALID_TIMER) {
             /* Out of timer slots, so nothing will ever expire this run. Leaving
@@ -741,7 +735,6 @@ static void handle_click(void)
     if (!clip_tx_busy()) {
         blink(LED_CLICK);               /* its own cancel is a no-op: led_cancel led */
     }
-    refresh_clip_count();               /* a delivered clip must stop being advertised */
     advertise_click(click_count);       /* refresh active burst or start a new one */
     button_rearm();
 }
@@ -762,10 +755,7 @@ static void handle_click(void)
 static void on_wakeup(void)
 {
     if (armed_for_release) {            /* the release: now we know which gesture it was */
-        if (hold_timer != EASY_TIMER_INVALID_TIMER) {
-            app_easy_timer_cancel(hold_timer);
-            hold_timer = EASY_TIMER_INVALID_TIMER;
-        }
+        timer_kill(&hold_timer);
         if (hold_served) {              /* the hold clock ran out: it was a hold */
             hold_served = false;
             /* Also the capture's stop signal, and the disarm for a hold_detected still
@@ -788,7 +778,7 @@ static void on_wakeup(void)
      * 100 ms flash therefore holds that flash until the release settles the gesture and
      * drives the pads again — cosmetic, and every path out of here ends in a led_set. */
     led_cancel();
-    if (hold_timer != EASY_TIMER_INVALID_TIMER) app_easy_timer_cancel(hold_timer);
+    timer_kill(&hold_timer);
     hold_timer = app_easy_timer(HOLD_TICKS, hold_detected);
     /* ponytail: unchecked on purpose. With the pool exhausted there is no hold
      *           detection, so the POR stays armed and a long hold becomes the silicon
@@ -798,10 +788,7 @@ static void on_wakeup(void)
 
     if (!armed_for_release) {
         /* Already back up — too fast for a hold, and no release wake will arrive. */
-        if (hold_timer != EASY_TIMER_INVALID_TIMER) {
-            app_easy_timer_cancel(hold_timer);
-            hold_timer = EASY_TIMER_INVALID_TIMER;
-        }
+        timer_kill(&hold_timer);
         handle_click();
     }
 }

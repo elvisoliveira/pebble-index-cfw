@@ -74,10 +74,9 @@ static void mic_off(void)
 static uint8_t clip[CLIP_BYTES];
 static uint16_t clip_samples;
 
-uint16_t mic_capture(bool (*keep)(void))
+uint16_t mic_capture(const volatile bool *keep)
 {
-    adpcm_state_t st;
-    adpcm_reset(&st);
+    adpcm_state_t st = {0};     /* a decoder starting from the same zeroed state tracks it */
     mic_on();
 
 #ifdef MIC_WARMUP_MS
@@ -137,7 +136,7 @@ uint16_t mic_capture(bool (*keep)(void))
     uint16_t count = 0;
     uint16_t phase = 0;
 
-    while (n < CLIP_SAMPLES && keep()) {
+    while (n < CLIP_SAMPLES && *keep) {
         /* The ADC is unsigned; ADPCM wants a signed swing about zero. Clamped because
          * the bias is a measurement, not the midpoint: a rail-to-rail excursion away
          * from it can exceed int16, and wrapping would invert that sample — the same
@@ -185,14 +184,6 @@ uint16_t mic_capture(bool (*keep)(void))
         clip_samples = n;
     }
     return n;
-}
-
-void mic_fill_ramp(void)
-{
-    for (uint16_t i = 0; i < CLIP_BYTES; i++) {
-        clip[i] = (uint8_t)i;
-    }
-    clip_samples = CLIP_SAMPLES;
 }
 
 void mic_clip_release(void)

@@ -70,41 +70,25 @@ target_include_directories(${PROJECT_NAME} PRIVATE
     $<$<COMPILE_LANGUAGE:C>:${USER_INCLUDES}>
 )
 
-# Linker file needs to be preprocessed
+# The linker script is preprocessed. mem_DA14531.lds serves both SoCs: the regions come
+# from da1458x_scatter_config.h, which already branches on __DA14535__ (e.g.
+# __SCT_OLD_BLE_BASE 0x07FCDC00 on the 535 vs 0x07FC9C00 on the 531).
 set(LINKER_SCRIPT_IN "${PROJECT_SOURCE_DIR}/gcc/ldscript_DA14531.lds.S")
 set(LINKER_SCRIPT_OUT "ldscript.lds")
-
-# Linker script includes
-set(LINKER_SCRIPT_INCLUDES
-    -I ${CMAKE_SOURCE_DIR}/components/config/inc
-    -I ${PROJECT_SOURCE_DIR}/gcc/
-    -I ${DIALOG_SDK_PATH}/sdk/common_project_files
-)
-
-function(generate_linker_script target_name linker_script_includes linker_script_defs linker_script_input linker_script_output)
-    if(NOT EXISTS ${linker_script_input})
-        message(FATAL_ERROR "Linker input file not found.")
-    endif()
-
-    add_custom_command(OUTPUT ${linker_script_output}
-                    COMMAND ${CMAKE_C_COMPILER} ${linker_script_includes} ${linker_script_defs} -E -P -c ${linker_script_input} -o ${linker_script_output}
-                    DEPENDS ${linker_script_input}
-                    WORKING_DIRECTORY ${PROJECT_BINARY_DIR}
-                    COMMENT "Generating linker script: ${linker_script_output}"
-                    VERBATIM)
-
-    add_custom_target(linkerscript DEPENDS ${linker_script_output} VERBATIM)
-
-    # Add linker preprocessed file as dependency
-    add_dependencies(${target_name} linkerscript)
-    # Add dependency on linker input file
-    set_target_properties(${target_name} PROPERTIES LINK_DEPENDS ${linker_script_input})
-endfunction(generate_linker_script)
-
-# mem_DA14531.lds serves both: the regions come from da1458x_scatter_config.h,
-# which already branches on __DA14535__ (e.g. __SCT_OLD_BLE_BASE 0x07FCDC00 on the
-# 535 vs 0x07FC9C00 on the 531) — that's where the 64 KB come from.
-generate_linker_script(${PROJECT_NAME} "${LINKER_SCRIPT_INCLUDES}" "-D__DA14531__;-D__DA14535__" "${LINKER_SCRIPT_IN}" "${LINKER_SCRIPT_OUT}")
+add_custom_command(OUTPUT ${LINKER_SCRIPT_OUT}
+    COMMAND ${CMAKE_C_COMPILER}
+        -I ${CMAKE_SOURCE_DIR}/components/config/inc
+        -I ${PROJECT_SOURCE_DIR}/gcc/
+        -I ${DIALOG_SDK_PATH}/sdk/common_project_files
+        -D__DA14531__ -D__DA14535__
+        -E -P -c ${LINKER_SCRIPT_IN} -o ${LINKER_SCRIPT_OUT}
+    DEPENDS ${LINKER_SCRIPT_IN}
+    WORKING_DIRECTORY ${PROJECT_BINARY_DIR}
+    COMMENT "Generating linker script: ${LINKER_SCRIPT_OUT}"
+    VERBATIM)
+add_custom_target(linkerscript DEPENDS ${LINKER_SCRIPT_OUT} VERBATIM)
+add_dependencies(${PROJECT_NAME} linkerscript)
+set_target_properties(${PROJECT_NAME} PROPERTIES LINK_DEPENDS ${LINKER_SCRIPT_IN})
 
 target_link_directories(${PROJECT_NAME} PRIVATE
     ${DIALOG_SDK_PATH}/sdk/platform/system_library/output/Keil_5/

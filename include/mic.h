@@ -63,9 +63,9 @@
  * audio rate out of this ADC. Adopt it when capture has to share the chip with a live
  * radio; this loop cannot, since it blocks the host for as long as it runs.
  *
- * keep() is polled every sample and ends the recording when it returns false.
+ * *keep is polled every sample and ends the recording once it reads false.
  */
-uint16_t mic_capture(bool (*keep)(void));
+uint16_t mic_capture(const volatile bool *keep);
 
 /* The clip: one ADPCM nibble per sample, low nibble first. */
 const uint8_t *mic_clip(uint16_t *samples);
@@ -80,14 +80,5 @@ const uint8_t *mic_clip(uint16_t *samples);
  * are indistinguishable.
  */
 void mic_clip_release(void);
-
-/*
- * Fill the clip with a counting ramp instead of audio.
- *
- * For proving the transfer without depending on the microphone: a dropped, repeated or
- * reordered chunk is obvious in a ramp and invisible in audio, where corrupted noise
- * still looks like noise. Three lines that make the two halves independently testable.
- */
-void mic_fill_ramp(void);
 
 #endif // MIC_H_

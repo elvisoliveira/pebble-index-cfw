@@ -102,7 +102,6 @@ set(DIALOG_SDK_SOURCES
     ${DIALOG_SDK_PATH}/sdk/platform/arch/main/arch_system.c
     ${DIALOG_SDK_PATH}/sdk/platform/arch/main/arch_rom.c
     ${DIALOG_SDK_PATH}/sdk/platform/arch/main/arch_main.c
-    ${DIALOG_SDK_PATH}/third_party/rand/chacha20.c
     ${DIALOG_SDK_PATH}/third_party/hash/hash.c
     ${DIALOG_SDK_PATH}/sdk/platform/utilities/otp_cs/otp_cs.c
     ${DIALOG_SDK_PATH}/sdk/platform/utilities/otp_hdr/otp_hdr.c
@@ -125,7 +124,6 @@ set(DIALOG_SDK_SOURCES
     ${DIALOG_SDK_PATH}/sdk/ble_stack/profiles/custom/custs/src/custs1_task.c
     ${DIALOG_SDK_PATH}/sdk/ble_stack/profiles/prf.c
     ${DIALOG_SDK_PATH}/sdk/ble_stack/profiles/prf_utils.c
-    ${DIALOG_SDK_PATH}/sdk/app_modules/src/app_bond_db/app_bond_db.c
     ${DIALOG_SDK_PATH}/sdk/app_modules/src/app_common/app.c
     ${DIALOG_SDK_PATH}/sdk/app_modules/src/app_common/app_task.c
     ${DIALOG_SDK_PATH}/sdk/app_modules/src/app_common/app_msg_utils.c
@@ -136,10 +134,7 @@ set(DIALOG_SDK_SOURCES
     ${DIALOG_SDK_PATH}/sdk/app_modules/src/app_default_hnd/app_default_handlers.c
     ${DIALOG_SDK_PATH}/sdk/app_modules/src/app_easy/app_easy_msg_utils.c
     ${DIALOG_SDK_PATH}/sdk/app_modules/src/app_easy/app_easy_timer.c
-    ${DIALOG_SDK_PATH}/sdk/app_modules/src/app_easy/app_easy_security.c
     ${DIALOG_SDK_PATH}/sdk/app_modules/src/app_entry/app_entry_point.c
-    ${DIALOG_SDK_PATH}/sdk/app_modules/src/app_sec/app_security.c
-    ${DIALOG_SDK_PATH}/sdk/app_modules/src/app_sec/app_security_task.c
     # SoC-specific boot — the ring is a DA14535 (the *_531.c drivers above are
     # family-wide and serve both; only the boot has its own file for the 535)
     ${DIALOG_SDK_PATH}/sdk/platform/arch/boot/system_DA14535.c
