@@ -5,15 +5,12 @@
 
 /*
  * GATT Control Point command dispatch. Payload:
- *   [0x00]                        -> enter_failsafe(). Button-independent recovery, the
- *                                    same outcome as five fast clicks but reachable with
- *                                    a dead button.
- *   [0x01, chunk_lo, chunk_hi]    -> send the recorded clip. The chunk size comes from
- *                                    the app because only it knows the MTU it negotiated.
- *   [0x03]                        -> fill the clip with a counting ramp. A test payload:
- *                                    corruption, a lost chunk or one out of order is
- *                                    obvious in a ramp and invisible in audio, so the
- *                                    transfer can be proven before real audio exists.
+ *   [0x00]    -> enter_failsafe(). Button-independent recovery, the same outcome as
+ *                five fast clicks but reachable with a dead button.
+ *   [0x01]    -> send the recorded clip (clip_tx.h).
+ *   [0x03]    -> fill the clip with a counting ramp. A test payload: corruption, a lost
+ *                chunk or one out of order is obvious in a ramp and invisible in audio,
+ *                so the transfer can be proven before real audio exists.
  * Wired from ble_handlers.c (CUSTS1_VAL_WRITE_IND).
  *
  * NO AUTHENTICATION. BLE security is compiled out (da1458x_config_basic.h) and the
