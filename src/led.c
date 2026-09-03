@@ -1,4 +1,4 @@
-/* RGB LED pattern player — see include/led.h for the byte format and its provenance. */
+/* RGB LED pattern player — see include/led.h for the byte format. */
 #include <led.h>
 #include <board_config.h>
 #include <gpio.h>
@@ -15,30 +15,20 @@ static uint8_t pattern_len;
 static uint8_t step;
 static timer_hnd led_timer = EASY_TIMER_INVALID_TIMER;
 
-/*
- * What led_set last drove. This is the one piece of LED state that has to outlive a
- * sleep, and it does: the build retains all RAM.
- *
- * It also gates every write to the pads, but that buys tidiness, not SWD: the pad
- * latch call at the end of periph_init already hands P0_2/P0_10 to GPIO on every boot
- * and every wake, LED or no LED (bench-verified — see the pinout note in
- * board_config.h). Keying led_off and led_reapply on "is anything lit" just spares
- * three pad writes on paths that run often and would change nothing.
- */
+/* What led_set last drove: the one piece of LED state that has to outlive a sleep (the
+ * build retains all RAM). Also gates the pad writes in led_off and led_reapply, sparing
+ * three writes on paths that run often and would change nothing. */
 static uint8_t led_mask;
 
-/* Drive the three channels from a 3-bit mask (bit0 = channel A).
+/* Drive the three channels from a 3-bit mask (bit0 = channel A). "Off" is INPUT, not
+ * OUTPUT-low, exactly as the ring does it: a high-Z pad neither leaks through the LED
+ * nor fights it.
  *
- * "Off" is INPUT, not OUTPUT-low, exactly as the ring does it: a
- * high-Z pad neither leaks through the LED nor fights it.
- *
- * A pad's HIGH level is VBAT_HIGH, so how bright a channel gets is a rail question,
- * not a GPIO one. Green and blue have Vf around 3 V and barely conduct below it, which
- * is why the stock firmware refcounts the DC-DC and holds VBAT_HIGH at
- * SYSCNTL_DCDC_LEVEL_3V0 for as long as any channel is lit. We do not: periph_init
- * already brings the DC-DC up in boost at 3.0 V, and on the kit VBAT_HIGH is USB's
- * 3.3 V. It would matter on a buck-wired board, where VBAT_HIGH is the raw battery —
- * red might light and green and blue not. Read that as a rail symptom, not miswiring. */
+ * A pad's HIGH level is VBAT_HIGH, so brightness is a rail question. Green and blue
+ * have Vf around 3 V and barely conduct below it; periph_init brings the DC-DC up in
+ * boost at 3.0 V, and on the kit VBAT_HIGH is USB's 3.3 V. On a buck-wired board, where
+ * VBAT_HIGH is the raw battery, red might light and green and blue not — a rail
+ * symptom, not miswiring. */
 static void led_set(uint8_t mask)
 {
     led_mask = mask;
@@ -48,22 +38,15 @@ static void led_set(uint8_t mask)
     }
 }
 
-/*
- * Re-drive the lit channels after an extended-sleep wake.
- *
- * The peripheral domain loses its GPIO configuration in extended sleep. periph_init
- * re-runs on every wake and ends with GPIO_set_pad_latch_en(true), at which point the
- * pads follow their RESET mode registers — dark. Without this the LED dies at the
- * first sleep inside a pattern, and the chip sleeps between advertising events, so
- * that is every few tens of milliseconds: a 300 ms blink would show as a flicker.
- * Same reason the button pull-up lives in set_pad_functions() and not in app_on_init.
- */
+/* Re-drive the lit channels after an extended-sleep wake. The peripheral domain loses
+ * its GPIO configuration in extended sleep, and the chip sleeps between advertising
+ * events — every few tens of milliseconds — so without this a 300 ms blink shows as a
+ * flicker. Same reason the button pull-up lives in set_pad_functions(). */
 void led_reapply(void)
 {
     /* Guarded like every other led_set caller: a click landing mid-loop would run
-     * led_play -> led_set(new mask) on all three pads, and the resumed loop here would
-     * then write the OLD mask over the remaining channels — pads split between two
-     * masks, with led_mask recording only the newer one. */
+     * led_play -> led_set(new mask), and the resumed loop here would then write the OLD
+     * mask over the remaining channels. */
     GLOBAL_INT_DISABLE();
     if (led_mask != 0) {
         led_set(led_mask);
@@ -83,21 +66,19 @@ static void led_stop(void)
 
 /*
  * Play the current step and schedule the next; its own timer callback. Runs in TASK
- * context (kernel timer dispatch), which the wkupct ISR can preempt at any line.
+ * context, which the wkupct ISR can preempt at any line.
  *
  * THIS guard, not the one in led_play, is what closes the race the two share:
- * interrupts preempt task code, never the other way round, so an ISR-side critical
- * section runs only after the damage window has already passed. Unguarded, a click
- * landing between the handle clear below and the reassignment at the bottom lets the
- * resumed led_run overwrite the timer that click's led_play just scheduled — an
- * orphaned handle led_off can never cancel, firing later against the wrong pattern.
+ * interrupts preempt task code, never the other way round. Unguarded, a click landing
+ * between the handle clear below and the reassignment at the bottom lets the resumed
+ * led_run overwrite the timer that click's led_play just scheduled — an orphaned handle
+ * led_off can never cancel, firing later against the wrong pattern.
  *
  * One hair-width window remains that no code here can close: a click between kernel
  * dispatch and our first line replaces the pattern, and this stale run then orphans
- * the new timer and truncates or ends the new blink. Bounded and cosmetic — every exit
- * ends dark or scheduled, so no path leaves a channel lit — as long as on_wakeup keeps
- * its cancel-before-allocate order (the timer-slot mechanics live in ITS comment).
- * Closing it needs per-callback identity, which app_easy_timer does not offer.
+ * the new timer and truncates the new blink. Bounded and cosmetic — every exit ends
+ * dark or scheduled — as long as on_wakeup keeps its cancel-before-allocate order (see
+ * handle_click). Closing it needs per-callback identity, which app_easy_timer lacks.
  */
 static void led_run(void)
 {
@@ -107,16 +88,14 @@ static void led_run(void)
     uint8_t units = s & LED_STEP_DUR_MASK;
 
     if (units == 0) {
-        /* Duration 0 ends the pattern — that is what makes 0x00 a terminator, and it
-         * is the same test the ring's step advance makes before playing a step. */
+        /* Duration 0 ends the pattern — the same test the ring's step advance makes. */
         led_set(0);
     } else {
         led_set(s >> LED_STEP_CH_SHIFT);
         led_timer = app_easy_timer(units * UNIT_TU, led_run);
         if (led_timer == EASY_TIMER_INVALID_TIMER) {
-            /* Out of timer slots (they are a fixed pool, and a cancelled one stays
-             * taken until its message is processed). Nothing will advance this step,
-             * so go dark rather than hold a channel lit for the rest of the burst. */
+            /* Out of timer slots. Nothing will advance this step, so go dark rather
+             * than hold a channel lit for the rest of the burst. */
             led_set(0);
         }
     }
@@ -125,17 +104,11 @@ static void led_run(void)
     GLOBAL_INT_RESTORE();
 }
 
-/*
- * led_play runs in INTERRUPT context today — on_wakeup is the wkupct callback — while
- * led_run and the led_off() at burst end run in task context, and all three touch
- * led_timer, pattern and step. The guard that actually closes their shared race lives
- * in led_run (see there): an ISR cannot be preempted by the task code it races with,
- * so on the current call path this critical section defends nothing. It stays because
- * it costs two instructions and makes led_play safe from ANY context — a future
- * task-context caller (a GATT-triggered pattern, say) would otherwise silently reopen
- * the race. Nesting over led_run's own guard is fine: each pair keeps its own PRIMASK
- * copy in its own scope.
- */
+/* led_play runs in INTERRUPT context today (on_wakeup), while led_run and led_off run
+ * in task context. The guard that actually closes their shared race lives in led_run;
+ * this one costs two instructions and makes led_play safe from ANY context, so a future
+ * task-context caller does not silently reopen the race. Nesting over led_run's own
+ * guard is fine: each pair keeps its own PRIMASK copy. */
 void led_play(const uint8_t *steps, uint8_t len)
 {
     if (steps == NULL || len == 0 || len > LED_PATTERN_MAX) {

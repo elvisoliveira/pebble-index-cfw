@@ -2,15 +2,9 @@
 #define ADPCM_H_
 
 /*
- * IMA ADPCM — 4 bits per sample, about the quality of 12-bit PCM on speech.
- *
- * It is here for range, not for bandwidth: the clip lives in RAM, and RAM is what caps
- * how long a recording can be. At 4 bits a sample instead of 16, the same buffer holds
- * four times the audio. That it also makes the clip cheap enough to stream one day is a
- * second benefit, not the reason.
- *
- * Table-driven and multiply-free, which is what makes it affordable inside the sampling
- * interrupt on a Cortex-M0+.
+ * IMA ADPCM — 4 bits per sample, about the quality of 12-bit PCM on speech. It is here
+ * for range, not for bandwidth: the clip lives in RAM, and at 4 bits a sample the same
+ * buffer holds four times the audio. Table-driven and multiply-free.
  */
 #include <stdint.h>
 

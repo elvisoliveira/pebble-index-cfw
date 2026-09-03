@@ -10,12 +10,11 @@
 #include "app_adv_data.h"
 #include "co_bt.h"
 
-/* Addressing/privacy: no privacy, public BDA. (Other options: APP_CFG_ADDR_STATIC,
- * APP_CFG_HOST_PRIV_RPA/NRPA, APP_CFG_CNTL_PRIV_RPA_PUB/RAND.) */
+/* Addressing/privacy: no privacy, public BDA. */
 #define USER_CFG_ADDRESS_MODE       APP_CFG_ADDR_PUB
 #define USER_CFG_CNTL_PRIV_MODE     APP_CFG_CNTL_PRIV_MODE_NETWORK
 
-/* Default sleep mode (ARCH_SLEEP_OFF / ARCH_EXT_SLEEP_ON / ARCH_EXT_SLEEP_OTP_COPY_ON). */
+/* Default sleep mode. */
 static const sleep_state_t app_default_sleep_mode = ARCH_EXT_SLEEP_ON;
 
 static const struct advertise_configuration user_adv_conf = {
@@ -32,8 +31,7 @@ static const struct advertise_configuration user_adv_conf = {
 };
 
 /* Static advertising/scan-response payload: none — user_app.c rebuilds the adv data
- * (counter + name) at runtime. For ADV_IND the user data budget is 28 bytes: the ROM
- * prepends the 3-byte Flags AD structure on its own. */
+ * (counter + name) at runtime. */
 #define USER_ADVERTISE_DATA                   ""
 #define USER_ADVERTISE_DATA_LEN               (sizeof(USER_ADVERTISE_DATA)-1)
 #define USER_ADVERTISE_SCAN_RESPONSE_DATA     ""
@@ -46,14 +44,10 @@ static const struct advertise_configuration user_adv_conf = {
 static const struct gapm_configuration user_gapm_conf = {
     .role = GAP_ROLE_PERIPHERAL,
 
-    /// Maximal MTU. 23 for Legacy Pairing, 65 for Secure Connection, more if required.
-    /// 247 because the clip transfer lives or dies by it: at the 23-byte default a
-    /// notification carries 20 bytes and a 24 KB clip needs 1229 of them; at 247 it
-    /// carries 244 and needs 101. The win is in ROUND TRIPS, not in radio time — data
-    /// length extension is off (da1458x_config_advanced.h), so a 244-byte notification
-    /// still goes out as ~10 link-layer packets of 27. But clip_tx sends one chunk per
-    /// send confirmation, and each confirmation costs a connection event, so twelve
-    /// times fewer notifications is twelve times fewer waits.
+    /// Maximal MTU. 247 because the clip transfer lives or dies by it: at the 23-byte
+    /// default a notification carries 20 bytes and a 24 KB clip needs 1229 of them; at
+    /// 247 it carries 244 and needs 101. The win is in ROUND TRIPS — clip_tx sends one
+    /// chunk per send confirmation, and each confirmation costs a connection event.
     .max_mtu = 247,
 
     .addr_type = APP_CFG_ADDR_TYPE(USER_CFG_ADDRESS_MODE),
@@ -79,13 +73,9 @@ static const struct gapm_configuration user_gapm_conf = {
     .max_txtime = 0,
 };
 
-/*
- * Inert, like the two structs at the bottom of this file: nothing calls
- * app_easy_gap_param_update_start, and default_app_on_connection does not request an
- * update — it only stops the advertising timeout and enables the profiles. So the
- * connection interval is whatever the central picks, which is what decides how long a
- * clip takes to arrive. Wire this up if that ever needs to be ours to decide.
- */
+/* Inert, like the two structs at the bottom of this file: nothing calls
+ * app_easy_gap_param_update_start, so the connection interval is whatever the central
+ * picks. Wire this up if that ever needs to be ours to decide. */
 static const struct connection_param_configuration user_connection_param_conf = {
     /// Connection interval min/max in ble double slots (1.25ms each)
     .intv_min = MS_TO_DOUBLESLOTS(100),
@@ -107,9 +97,7 @@ static const struct connection_param_configuration user_connection_param_conf = 
 #define ADV_BURST_MS  3000
 
 static const struct default_handlers_configuration  user_default_hnd_conf = {
-    // Burst model: advertise WITH_TIMEOUT (not DEF_ADV_FOREVER) so each burst
-    // auto-stops and the device idles/sleeps. The boot burst uses advertise_period;
-    // per-click bursts use BURST_TU (user_app.c). Both derive from ADV_BURST_MS.
+    // Burst model: advertise WITH_TIMEOUT so each burst auto-stops and the device sleeps.
     .adv_scenario = DEF_ADV_WITH_TIMEOUT,
 
     // Boot burst length (timer units, 10 ms each).
@@ -119,10 +107,8 @@ static const struct default_handlers_configuration  user_default_hnd_conf = {
     .security_request_scenario = DEF_SEC_REQ_NEVER
 };
 
-/*
- * Central configuration — not used by this peripheral-role app, but referenced
- * unconditionally by SDK app.c, so it must exist. Omitted fields zero-init.
- */
+/* Central configuration — not used by this peripheral-role app, but referenced
+ * unconditionally by SDK app.c, so it must exist. */
 static const struct central_configuration user_central_conf = {
     .code = GAPM_CONNECTION_DIRECT,
     .addr_src = APP_CFG_ADDR_SRC(USER_CFG_ADDRESS_MODE),
@@ -136,10 +122,7 @@ static const struct central_configuration user_central_conf = {
     .ce_len_max = 0x5,
 };
 
-/*
- * Security configuration — unused (CFG_APP_SECURITY off). These are the SDK template
- * defaults; the USER_CFG_FEAT_* per-field overrides it offered are defined nowhere.
- */
+/* Security configuration — unused (CFG_APP_SECURITY off); the SDK template defaults. */
 static const struct security_configuration user_security_conf = {
     .iocap          = GAP_IO_CAP_NO_INPUT_NO_OUTPUT,
     .oob            = GAP_OOB_AUTH_DATA_NOT_PRESENT,

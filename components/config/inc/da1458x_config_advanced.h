@@ -16,8 +16,7 @@
 #undef CFG_EXTERNAL_WAKEUP
 #undef CFG_WAKEUP_EXT_PROCESSOR
 
-/* TRNG seeds the C stdlib RNG at init; buffer size trades code size vs start-up time
- * (32/64/.../1024 bytes, undefined = off). */
+/* TRNG seeds the C stdlib RNG at init; buffer size trades code size vs start-up time. */
 #define CFG_TRNG (32)
 
 /* No ECDH/secure-connection keys (faster start-up, smaller code). */
@@ -32,13 +31,9 @@
 // #define MSG_HEAP_SZ             3880
 // #define NON_RET_HEAP_SZ         2048
 
-/* NVDS defaults: bdaddress (ignored if OTP has one), LP clock drift (ppm), channel
- * assessment timers/thresholds.
- *
- * The address is the SDK's stock one, not ours. Every board whose OTP carries no
- * address falls back to it — the kit may be one — so two such boards in range look like
- * ONE device to a scanner, and the phone's click-delta accumulator would merge them. The
- * ring is expected to carry its own in OTP. */
+/* NVDS defaults. The address is the SDK's stock one, used by any board whose OTP carries
+ * none (the kit may be one), so two such boards in range look like ONE device to a
+ * scanner. The ring is expected to carry its own in OTP. */
 #define CFG_NVDS_TAG_BD_ADDRESS             {0x03, 0x69, 0x70, 0xCA, 0xEA, 0x80}
 
 #define CFG_NVDS_TAG_LPCLK_DRIFT            DRIFT_500PPM
@@ -53,16 +48,14 @@
 #undef CFG_BLE_METRICS
 #undef CFG_PRODUCTION_DEBUG_OUTPUT
 
-/* Max TX/RX data packet length (27-251 octets; the matching MaxTx/RxTime is computed
- * by the ROM as (octets + 14) * 8 us). */
+/* Max TX/RX data packet length (27-251 octets). */
 #define CFG_MAX_TX_PACKET_LENGTH        (251)
 #define CFG_MAX_RX_PACKET_LENGTH        (251)
 
 /* External transport layer: 0 = GTL (auto). */
 #define CFG_USE_H4TL                    (0)
 
-/* Scan-report duplicate filter: list size (max 100); flag defined = devices beyond the
- * list are considered seen and not reported. */
+/* Scan-report duplicate filter. */
 #define CFG_BLE_DUPLICATE_FILTER_MAX    (10)
 #undef CFG_BLE_DUPLICATE_FILTER_FOUND
 
@@ -72,16 +65,14 @@
 /* No automatic data length negotiation (only safe if the peer supports DLE). */
 #undef AUTO_DATA_LENGTH_NEGOTIATION_UPON_NEW_CONNECTION
 
-/* Retention memory: max retained bytes (base address derives from it) + uninitialized
- * retained data. */
+/* Retention memory: max retained bytes + uninitialized retained data. */
 #define CFG_RET_DATA_SIZE    (2048)
 #define CFG_RET_DATA_UNINIT_SIZE (0)
 
-/* GCC/GNU-ld build: there's no Keil scatter file for the SDK to infer retention
- * from. Without these defines, arch_turn_peripherals_off() powers RAM1+RAM2 down
- * in extended sleep and the wake hangs in lockup (vectors/code in dead RAM1). With
- * all three defined, arch.h clears DO_NOT_RETAIN_ALL_RAM_BLOCKS and everything stays
- * retained. */
+/* GCC/GNU-ld build: there is no Keil scatter file for the SDK to infer retention from.
+ * Without these, arch_turn_peripherals_off() powers RAM1+RAM2 down in extended sleep
+ * and the wake hangs in lockup (vectors/code in dead RAM1). With all three, everything
+ * stays retained. */
 #define CFG_RETAIN_RAM_1_BLOCK
 #define CFG_RETAIN_RAM_2_BLOCK
 #define CFG_RETAIN_RAM_3_BLOCK
