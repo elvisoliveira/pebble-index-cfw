@@ -50,15 +50,12 @@ static void send_next(void)
     if (left == 0) {
         active = false;
         led_off();
-        /* Released only here, after every chunk was confirmed — so the advertisement
-         * stops offering a clip that has already been taken, and a transfer that dies
-         * halfway leaves the recording intact to be asked for again. */
+        /* Release only after every chunk is confirmed; interrupted sends retain the clip. */
         mic_clip_release();
-        /* The staged advertisement still offers the clip that was just released; the
-         * post-disconnect burst would send it, the phone would fetch-on-sight, and
-         * clip_tx_start would refuse in silence — a reconnect loop broken only by a
-         * physical click. Re-stage from current state instead, here, where the state
-         * changed. */
+        /* Re-stage from current state: the staged advertisement still offers the
+         * released clip, the post-disconnect burst would send it, the phone would
+         * fetch-on-sight and clip_tx_start would refuse in silence, a reconnect
+         * loop broken only by a physical click. */
         user_beacon_restage();
         return;
     }
@@ -76,30 +73,20 @@ void clip_tx_start(uint8_t conidx)
     if (active) {
         return;
     }
-    /*
-     * Without the subscription there is nothing to send INTO, and the stack will not say
-     * so: custs1_exe_operation skips a connection whose CCCD is clear and then confirms
-     * the notification with GAP_ERR_NO_ERROR anyway (custs1_task.c:240-278). Every chunk
-     * would "succeed" without reaching the air, at kernel-message speed, and the clip
-     * would be released as delivered. There is no status to test afterwards — the test
-     * has to happen here, before the clip is spent.
-     */
+    /* A clear CCCD makes the SDK skip sending but still confirm GAP_ERR_NO_ERROR
+     * (custs1_task.c:240-278). Check before sending or an undelivered clip is released. */
     if (!subscribed) {
         return;
     }
-    /* No recording can be running here TODAY: mic_capture blocks the task context this
-     * write arrives in, so the two cannot overlap. The day capture goes DMA and stops
-     * blocking, that protection evaporates — add a recording check here, or this walks
-     * a buffer being overwritten. */
+    /* Blocking capture shares this task context, so it cannot overwrite the buffer
+     * during a send. If capture becomes asynchronous, add an explicit recording guard. */
     clip = mic_clip(&samples);
     if (samples == 0) {
         return;
     }
 
-    /* The link's own truth. A client that skipped the MTU exchange sits at ATT 23; the
-     * stack truncates every notification to MTU-3 on air with NO error while `sent`
-     * advances by the full chunk — the transfer would "complete" and release the clip
-     * with ~8% of it delivered. So the chunk is whatever the MTU carries, never more. */
+    /* The SDK silently truncates at MTU-3. Use the negotiated MTU (default 23) so
+     * `sent` advances only by the bytes carried on air. */
     chunk_len = gattc_get_mtu(conidx) - 3;
     if (chunk_len > CHUNK_MAX) chunk_len = CHUNK_MAX;
 
@@ -121,11 +108,8 @@ void clip_tx_on_sent(void)
     if (!active) {
         return;
     }
-    /* The start-time gate, re-checked mid-flight: the peer can clear the CCCD during
-     * the transfer (app backgrounded, user toggled), and custs1 then skips-but-confirms
-     * every remaining chunk — the rest of the clip would "send" at kernel-message speed
-     * without touching the air and be released as delivered. Stop instead; the clip
-     * stays held and fetchable. */
+    /* Re-check the CCCD: the peer can unsubscribe mid-transfer. Preserve the clip
+     * instead of accepting skipped notifications as delivery (see clip_tx_start). */
     if (!subscribed) {
         stop_transfer();
         return;

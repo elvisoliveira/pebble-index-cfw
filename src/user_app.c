@@ -19,7 +19,7 @@
  *
  * Recovery nets: 5 fast clicks -> failsafe bootloader; a hold that healthy firmware
  * never acknowledges -> hardware POR reset at ~5 s (por_arm; hold_detected disarms it);
- * GATT Control Point write 0x00 -> failsafe (button-independent, cfw_ctrl.c).
+ * GATT Control Point write 0x00 -> failsafe (button-independent, ble_handlers.c).
  */
 #include <rwip_config.h>
 #include <board_config.h>   /* BTN_PIN/PORT + FLASH_* pins — ring vs kit (TARGET_KIT) */
@@ -43,13 +43,9 @@
 #include <arch_wdg.h>       /* wdg_reload around the boot-log erase */
 #include <string.h>
 
-/*
- * Button: active-low on BTN_PIN (board_config.h), wkupct with 20 ms debounce. The
- * wkupct is one-shot, so it is re-armed after every edge for the edge OPPOSITE the
- * pin's CURRENT level, read live. A remembered "waiting for release" flag desyncs from
- * the pin when a fast release lands before the re-arm, and clicks then stop registering
- * until reboot. armed_for_release records which edge was armed, for the count logic.
- */
+/* Active-low button, 20 ms debounce. The one-shot wkupct must arm for the edge
+ * opposite the LIVE pin level: a fast release may precede re-arming.
+ * armed_for_release records the armed edge so on_wakeup can interpret it. */
 static bool armed_for_release;
 
 static void button_rearm(void)
@@ -112,27 +108,15 @@ static void stage_adv(uint8_t counter)
  * ADV_BURST_MS is shared with the SDK's boot burst (user_config.h). */
 #define BURST_TU  MS_TO_TIMERUNITS(ADV_BURST_MS)
 
-/*
- * "A burst is on the air right now." advertise_click reads it to choose between
- * refreshing the adv data and starting a burst; refreshing an advertiser that is not
- * running drops that count silently.
+/* "A burst is on the air right now." Selects refresh vs start: refreshing an advertiser
+ * that is not running drops that count silently. Set at both start paths (including
+ * SDK starts through user_advertise_operation); cleared only when
+ * user_on_adv_undirect_complete runs, the far edge shared with the SDK's own bursts.
+ * During a pending stop it still reads true, so a click may wait for the next burst.
+ * At boot the SDK's pending start can collide with a click; completion clears the flag.
  *
- * Set at the two places bursts start; cleared in ONE place,
- * user_on_adv_undirect_complete, once the controller has actually stopped — the far
- * edge, the same for our bursts and the SDK's own (boot, post-disconnect). The
- * user_advertise_operation funnel sees every SDK start regardless of its path.
- *
- * Two windows are accepted, both self-healing: a stop in flight (timeout fired, cancel
- * not yet complete, up to one adv interval) reads true and a click there rides out with
- * the next one; at boot, during the GATT database build, the SDK's start is pending
- * with the flag false, and the loser of that collision heals at the burst's far edge.
- *
- * ponytail: the BURST_TU stop timer is allocated inside the SDK helper, out of sight —
- *           on an exhausted pool the burst never stops and the radio stays on until a
- *           connection, the failsafe gesture or a reboot. Own the burst timer (plain
- *           advertise_start + a checked app_easy_timer, like led_run's) if that ever
- *           stops being acceptable.
- */
+ * ponytail: the SDK owns the unchecked burst timer. Pool exhaustion leaves the radio
+ * on until connection/recovery/reboot; use an owned, checked timer if this is a problem. */
 static bool advertising;
 
 /* A hold that lands on a running burst waits for the burst to END before recording (see
@@ -141,24 +125,16 @@ static bool advertising;
 static bool capture_pending;
 static void capture(void);
 
-/* The advertised counter — up here because the burst-end handler advertises it after a
- * capture it started. */
+/* Advertised click counter; wraps at 255. */
 static uint8_t click_count;
 
-/* Set while a hold is being served. Declared here because the burst-end handler reads
- * it, and that sits above the gesture code that owns it. volatile because the capture
- * loop polls it while the release ISR clears it, and under -flto nothing else forces
- * the reload: without it the read hoists out of the loop and every hold records the
- * full buffer. */
+/* Capture stop signal: volatile because mic_capture polls it while the release ISR
+ * clears it. Without volatile, LTO may hoist the read and always fill the buffer. */
 static volatile bool recording;
 
-/*
- * "This press was served as a hold" — which outlives the capture, because the two stop
- * at different moments: the buffer fills after 6.1 s whether or not the finger has
- * moved. Splitting them lets `recording` go false the instant the capture ends, so the
- * ring can sleep again instead of holding ARCH_SLEEP_OFF until the button comes up. No
- * volatile: every access is a single read or store, and no loop polls it.
- */
+/* Remembers a served hold until release, even if the buffer fills first. Separate
+ * from recording so the ring can sleep after capture with the button still down.
+ * No volatile: no loop polls it. */
 static bool hold_served;
 
 /* A dropped link mid-transfer would otherwise leave clip_tx believing it was still
@@ -178,17 +154,12 @@ void user_advertise_operation(void)
 
 static void advertise_click(uint8_t counter)
 {
-    /* While a link is up the ring is not advertising, and neither branch below is safe:
-     * refreshing pushes data at a stopped advertiser, starting asks for a second
-     * connectable advertiser with CFG_MAX_CONNECTIONS at 1. So the payload is only
-     * staged; default_app_on_disconnect starts its burst from that same command, so the
-     * counter is current the moment the ring is audible again. */
+    /* While connected, only stage: advertising is stopped and CFG_MAX_CONNECTIONS=1.
+     * default_app_on_disconnect starts a burst from the staged command. */
     bool connected = app_env[0].connection_active;
 
-    /* Stage FIRST, on every path: the staged command is durable (see stage_adv) and is
-     * what the next start — click, boot or post-disconnect — sends. Staging only on the
-     * start path leaves an older counter in the command for the post-disconnect burst,
-     * a uint8 regression the phone's delta accumulator reads as ~250 phantom clicks. */
+    /* Stage on EVERY path so the next burst cannot reuse an older counter, which the
+     * phone's uint8 delta accumulator would interpret as phantom clicks. */
     stage_adv(counter);
     if (connected) {
         return;
@@ -211,9 +182,8 @@ void user_on_adv_undirect_complete(uint8_t status)
     (void)status;
     bool run_capture = false;
 
-    /* The ONE place the flag clears (see its comment). Paired with led_off() under one
-     * guard so a click cannot land between them, start a burst, light a blink, and
-     * have that blink darkened by the led_off() below. */
+    /* Clear and led_off share a guard: a click between them could start a new burst
+     * whose blink would then be turned off by this completion. */
     GLOBAL_INT_DISABLE();
     advertising = false;
     if (capture_pending) {
@@ -226,11 +196,8 @@ void user_on_adv_undirect_complete(uint8_t status)
             recording = false;      /* nothing to record: released, or a link is up */
         }
     }
-    /* Never sleep with a channel lit — the pad latch holds it high through extended
-     * sleep, burning ~3 mA until the next click. Two lit channels legitimately outlive
-     * a burst and must not be cut here: the recording light, when this completion is
-     * the cancel a hold asked for (the capture is about to start and must not sleep
-     * either); and a transfer's, when a click during a send started this burst. */
+    /* End idle feedback: a latched LED draws ~3 mA through sleep. Preserve the light
+     * while recording or transferring; those operations own its lifetime. */
     if (!recording && !clip_tx_busy()) {
         led_off();
     }
@@ -242,14 +209,8 @@ void user_on_adv_undirect_complete(uint8_t status)
     }
 }
 
-/*
- * Recovery gesture: 5 clicks in quick succession (each gap under CLICK_WINDOW) drop
- * into the failsafe bootloader. enter_failsafe() fires SYNCHRONOUSLY on the 5th click,
- * no timer in the trigger path: a click is a wkupct edge that reliably wakes the
- * system. The gap timer that RESETS a partial run (click_reset) is an app_easy_timer
- * callback, which needs EXCLUDE_DLG_TIMER=0 (user_modules_config.h) or no app timer
- * callback ever runs.
- */
+/* Five clicks, each gap under CLICK_WINDOW, enter failsafe synchronously on the fifth
+ * release. Only the partial-run reset uses a timer; it needs EXCLUDE_DLG_TIMER=0. */
 #define CLICKS_TO_FAILSAFE 5
 #define CLICK_WINDOW 150   /* 1.5 s in 10 ms units: a longer gap restarts the count */
 
@@ -276,10 +237,9 @@ void user_beacon_restage(void)
     stage_adv(click_count);
 }
 
-/* The LED is the only feedback a sealed ring can give. One channel at a time, never a
- * mix; meanings live in led.h, because the transfer lights one too. A click gets a
- * 100 ms flash, long enough to read and short enough to read as an acknowledgement
- * rather than a state; recording is the thing that holds a channel lit. */
+/* One channel per job (led.h), never a mix: a click flashes for 100 ms, short enough
+ * to read as an acknowledgement rather than a state; recording and transfer hold
+ * their channels lit. */
 #define BLINK_UNITS  2
 
 _Static_assert(MS_TO_TIMERUNITS(BLINK_UNITS * LED_UNIT_MS) <= BURST_TU,
@@ -375,18 +335,13 @@ static void flash_off(void)
     GPIO_ConfigurePin(FLASH_PORT, FLASH_EN_PIN, OUTPUT, PID_GPIO, true);
 }
 
-/*
- * Clear the failsafe boot-attempt log — the CFW's half of the anti-brick contract: a
- * CFW that does not clear it self-bricks into the failsafe after 4 boots.
+/* Report healthy boot from app_on_init, after SDK init and BLE GAP reset succeed.
+ * Erase the sector and write 0xDEADDEAD: clean state is AD DE AD DE + 32x0xFF.
+ * Four uncleared attempts send the ring into recovery.
  *
- * Reaching app_on_init means ROM boot, image validation, SDK init and the BLE GAP reset
- * all succeeded, so the contract is stamped here: erase the sector (all 0xFF), then
- * write the 0xDEADDEAD magic. Clean state on the ring is AD DE AD DE + 32x0xFF.
- *
- * ponytail: erases on every healthy boot, no skip-if-clean — the failsafe re-marks a
- * slot each boot, so it is never already clean, and the stock app rewrites the same
- * region on its stable callback (same wear).
- */
+ * ponytail: erases on every healthy boot, no skip-if-clean. The failsafe marks a slot
+ *           each boot so it is never already clean, and the stock app rewrites the
+ *           same region on its stable callback (same wear). */
 static void bootlog_clear(void)
 {
     static const uint8_t magic[4] = { 0xAD, 0xDE, 0xAD, 0xDE };  /* 0xDEADDEAD LE */
@@ -430,16 +385,9 @@ static void click_reset(void)
     GLOBAL_INT_RESTORE();
 }
 
-/*
- * Hold to record — and the same hold is the last-resort reset when the firmware is not
- * answering. por_disarm() is what separates them: healthy firmware sees the hold,
- * disarms the silicon reset and records; wedged firmware never gets here, the POR keeps
- * counting, and the chip reboots at ~5 s. One gesture, right in both states.
- *
- * HOLD_TICKS is an ergonomics constant: instant on a deliberate hold, clear of a tap
- * (50-150 ms). It cannot go to zero — the red can only appear once the firmware KNOWS
- * the press is a hold, or every click gets a red flicker.
- */
+/* Healthy firmware detects a hold and disarms POR; unresponsive firmware leaves it
+ * counting toward reset (~5 s). The 500 ms threshold distinguishes holds from taps
+ * (50-150 ms), so clicks never flash the recording light. */
 #define HOLD_TICKS 50                   /* 500 ms, in 10 ms timer units */
 
 /* The relation the whole gesture rests on: healthy firmware must see the hold and
@@ -488,13 +436,10 @@ static void hold_detected(void)
     }
     led_hold(LED_RECORD);          /* stays lit: a pattern would end on its own */
 
-    /* A running burst is stopped before recording, never recorded under: the capture
-     * loop's sample clock was measured with the radio off, and an advertiser is also
-     * connectable, so a phone could take a link into a host that will not answer for
-     * six seconds. The cancel is a kernel message and the kernel runs in this very
-     * task context, so it cannot complete while a blocking loop runs here: the capture
-     * is handed to the burst-end handler. The SDK's own timeout timer is stopped too,
-     * or it fires a second cancel later at nothing. */
+    /* Stop advertising before capture: the sample clock was measured with the radio
+     * off, and a connectable advertiser could hand a link to a host blocked for six
+     * seconds. Cancel is asynchronous, so
+     * let the burst-end handler start capture. Stop the timeout to avoid a second cancel. */
     if (advertising) {
         capture_pending = true;
         app_easy_gap_advertise_with_timeout_stop();
@@ -524,10 +469,8 @@ static void capture(void)
      * plainly alive. */
     led_off();
 
-    /* The advertisement is how the phone learns a clip exists: build_adv reads the new
-     * sample count, and non-zero is the whole signal. `advertising` is false here — a
-     * hold from idle had no burst, a hold on a burst waited for its end — so this takes
-     * the start path and the count gets a full BURST_TU on air. */
+    /* Announce the held clip's sample count. Advertising has stopped before capture,
+     * so this starts a full burst rather than refreshing an existing one. */
     advertise_click(click_count);
 }
 
@@ -544,19 +487,13 @@ static void capture(void)
  * very slot and be cancelled in its place. This is the ONE place that rule is stated;
  * led_run and click_reset point here.
  *
- * ALL OF IT RUNS IN INTERRUPT CONTEXT, allocating kernel messages (app_easy_timer,
- * app_easy_gap_update_adv_data, stage_adv). The SDK's own examples do the same from the
- * wkupct callback (app_easy_wakeup), so this is what the vendor relies on.
- *
- * What does NOT belong here is any peripheral the SDK also drives from task context —
- * the GP_ADC in particular, which conditionally_run_radio_cals polls every 2 s while
- * awake. The microphone is read from task context only (capture).
+ * Kernel-message allocation here follows the SDK's wkupct examples. GP_ADC access
+ * must stay in task context (capture): the SDK also polls it for radio calibration.
  */
 static void handle_click(void)
 {
     click_count++;
-    led_cancel();                       /* the LED's cancel, split from its darkness so
-                                         * it cannot be "simplified" away as redundant */
+    led_cancel();                       /* retire its timer without darkening a transfer */
     if (++fast_clicks >= CLICKS_TO_FAILSAFE) {
         fast_clicks = 0;
         enter_failsafe();               /* 5 fast taps => recovery (resets; no-op is benign) */
@@ -564,22 +501,18 @@ static void handle_click(void)
         timer_kill(&click_timer);
         click_timer = app_easy_timer(CLICK_WINDOW, click_reset);  // run expires on a gap
         if (click_timer == EASY_TIMER_INVALID_TIMER) {
-            /* Out of timer slots, so nothing will ever expire this run. Start the count
-             * over rather than let clicks accumulate across arbitrary gaps into an
-             * unasked-for failsafe.
-             *
-             * ponytail: under SUSTAINED exhaustion this disables the gesture outright,
-             *           because the reset only ever lands on clicks 1-4. Acceptable
-             *           while exhaustion stays a transient: the pool is 10 and a
-             *           press-and-release holds at most four. If it ever stops being
-             *           transient, keep the count at CLICKS_TO_FAILSAFE - 1 instead. */
+            /* No timer can expire this run: reset it so unrelated clicks cannot
+             * accumulate into a failsafe gesture.
+             * ponytail: sustained exhaustion disables the gesture (pool 10, at most
+             * four slots per press/release). If persistent, consider saturating the
+             * count at CLICKS_TO_FAILSAFE - 1 instead. */
             fast_clicks = 0;
         }
     }
     /* Not while a transfer owns the LED: a 100 ms flash would replace the transfer's
      * light and leave it dark for the rest of the send. */
     if (!clip_tx_busy()) {
-        blink(LED_CLICK);               /* its own cancel is a no-op: led_cancel led */
+        blink(LED_CLICK);               /* the previous LED timer is already cancelled */
     }
     advertise_click(click_count);       /* refresh active burst or start a new one */
     button_rearm();
@@ -636,9 +569,8 @@ void app_on_init(void)
     /* Satisfy the anti-brick contract once boot is stable. */
     bootlog_clear();
 
-    /* Without this the boot burst carries flags and the device name and nothing else:
-     * the manufacturer data that IDENTIFIES a CFW ring (the phone keys on company
-     * 0xFFFF) would first appear on the first click. */
+    /* Include manufacturer ID 0xFFFF in the boot burst so the phone recognizes CFW
+     * before the first click. */
     stage_adv(click_count);
 
     wkupct_register_callback(on_wakeup);

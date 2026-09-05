@@ -3,8 +3,28 @@
 #include <custs1.h>
 #include <custs1_task.h>
 #include <user_custs1_def.h>
-#include <cfw_ctrl.h>
+#include <user_app.h>
 #include <clip_tx.h>
+
+/* Control Point: {0x00} enters failsafe; {0x01} sends the clip (clip_tx.h).
+ * Empty writes and unknown opcodes are ignored. BLE security is disabled: any
+ * connected central can issue either command (README, "Security"). */
+static void cfw_ctrl_write(uint8_t conidx, const uint8_t *data, uint16_t len)
+{
+    if (len == 0) {
+        return;
+    }
+    switch (data[0]) {
+    case 0x00:
+        enter_failsafe();
+        break;
+    case 0x01:
+        clip_tx_start(conidx);
+        break;
+    default:
+        break;
+    }
+}
 
 void user_catch_rest_hndl(ke_msg_id_t const msgid, void const *param, ke_task_id_t const dest_id, ke_task_id_t const src_id)
 {

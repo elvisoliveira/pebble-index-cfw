@@ -43,7 +43,7 @@ _Static_assert(LED_STEP(7, 31) >> LED_STEP_CH_SHIFT == 7, "channels must land in
 _Static_assert(LED_STEP(1 << LED_CHANNELS, 0) == 0, "an out-of-range channel must be dropped");
 
 /* Start playing. Copies the pattern, so a caller's stack buffer is fine. A pattern
- * already playing is replaced. */
+ * already playing or a held light is replaced. */
 void led_play(const uint8_t *pattern, uint8_t len);
 
 /* Stop and go dark. Safe to call when nothing is playing; when nothing is lit it skips

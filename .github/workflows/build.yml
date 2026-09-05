@@ -8,29 +8,15 @@ name: build
 #     GCC_TOOLCHAIN_PATH   e.g. /usr            (dir whose bin/ has arm-none-eabi-gcc)
 #     DIALOG_SDK_PATH      e.g. /home/<user>/tools/DA145xx_SDK/6.0.22.1401
 
-# Releasing is a three-step ladder, and each rung means something different. The
-# workflow only ever occupies the middle one.
-#
-#   1. DRAFT       write the notes, take as long as you like. Drafts fire no event at
-#                  all — not created, not edited — so nothing builds and nobody sees it.
-#   2. PRE-RELEASE publish the draft as a pre-release. THAT fires `published`, this
-#                  workflow builds the firmware and attaches the binaries. The release
-#                  is visible but /releases/latest still ignores it, so the flasher app
-#                  keeps bundling the previous stable one.
-#   3. RELEASE     tick "set as the latest release" once the assets look right. That
-#                  fires `released`, not `published`, so it does NOT build again — and
-#                  from that moment the flasher's bundleFirmware picks the new image up.
-#
-# The notes are written by a person before any of this. `gh release create
-# --generate-notes` used to produce a list of commit subjects, which in a repository
-# whose commit messages are essays is both redundant and unreadable.
-#
-# Triggering on the release rather than on a tag push is what makes "does the release
-# exist?" a question nobody has to ask: it exists because it is what started the run.
+# Release procedure: write draft notes, publish as a pre-release to build and attach
+# binaries, then promote to latest after checking the assets. Drafts fire no event at
+# all; publishing fires `published` (this build); promotion fires `released`, not
+# `published`, so it does not build again. /releases/latest ignores pre-releases, so
+# the flasher keeps bundling the previous stable one until promotion.
 
 on:
   release:
-    types: [published]       # a draft published as a pre-release; see the ladder above
+    types: [published]       # publish the draft as a pre-release; see procedure above
   workflow_dispatch:         # plain build, artifacts only, attaches to nothing
   # No `branches` and no `pull_request` on purpose — a PR from a fork must never run
   # code on the runner machine.
@@ -53,17 +39,8 @@ jobs:
           test -x "$GCC_TOOLCHAIN_PATH/bin/arm-none-eabi-gcc" || { echo "::error::arm-none-eabi-gcc not under $GCC_TOOLCHAIN_PATH/bin"; exit 1; }
           test -d "$DIALOG_SDK_PATH/sdk" || { echo "::error::SDK not found at $DIALOG_SDK_PATH"; exit 1; }
 
-      - name: Configure
-        run: |
-          rm -rf build
-          cmake -DDEVICE_NAME=DA14531_App -DCMAKE_BUILD_TYPE=DEBUG \
-                -DCMAKE_TOOLCHAIN_FILE=gcc/arm-none-eabi.cmake \
-                -DGCC_TOOLCHAIN_PATH="$GCC_TOOLCHAIN_PATH" \
-                -DDIALOG_SDK_PATH="$DIALOG_SDK_PATH" \
-                -S . -B build
-
-      - name: Build
-        run: cmake --build build -j
+      - name: Configure and build
+        run: ./build-linux.sh "$GCC_TOOLCHAIN_PATH" "$DIALOG_SDK_PATH"
 
       - name: Upload firmware
         uses: actions/upload-artifact@v4
@@ -75,14 +52,8 @@ jobs:
             build/DA14531_App.elf
             build/DA14531_App.map
 
-      # Attach the binaries to the release that started this run. It exists by
-      # definition, so there is nothing to create and nothing to check. --clobber so
-      # that re-running the run — which keeps the same event payload — replaces the
-      # assets rather than failing on them.
-      #
-      # If this step fails, the release is left with its notes and no binaries. That is
-      # the cost of writing the notes first, and it is why step 2 of the ladder is a
-      # PRE-release: nothing downstream consumes it yet. Re-run the run to fix it.
+      # Attach to the triggering release. --clobber lets a rerun replace its assets.
+      # If upload fails, leave it as a pre-release and rerun before promoting.
       - name: Attach binaries to the release
         if: github.event_name == 'release'
         env:
